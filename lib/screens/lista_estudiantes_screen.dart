@@ -3,27 +3,38 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:universal_platform/universal_platform.dart';
 
+import '../data/estudiante_repositorio.dart';
 import '../database/database_helper.dart';
 import '../models/estudiante.dart';
-import '../services/estudiante_api_service.dart';
+import '../services/api_exception.dart';
 import '../utils/constantes.dart';
 import '../widgets/dialogos.dart';
 import '../widgets/estudiante_card.dart';
 import 'formulario_estudiante_screen.dart';
 import 'login_screen.dart';
 
-/// Pantalla principal: lista, busca, crea, edita y elimina estudiantes.
-/// Tambien importa datos consumiendo la API (randomuser.me).
+/// Pantalla principal del CRUD.
+///
+/// Las cuatro operaciones viajan a la API REST a traves del repositorio;
+/// lo que se dibuja en pantalla sale de la cache local de SQLite, que se
+/// refresca al sincronizar o al deslizar hacia abajo.
 class ListaEstudiantesScreen extends StatefulWidget {
-  const ListaEstudiantesScreen({super.key});
+  const ListaEstudiantesScreen({super.key, this.repositorio});
+
+  /// Repositorio a usar. En la app queda null y la pantalla crea el suyo;
+  /// las pruebas inyectan uno con una API simulada.
+  final EstudianteRepositorio? repositorio;
 
   @override
   State<ListaEstudiantesScreen> createState() => _ListaEstudiantesScreenState();
 }
 
 class _ListaEstudiantesScreenState extends State<ListaEstudiantesScreen> {
-  final DatabaseHelper _db = DatabaseHelper.instancia;
-  final EstudianteApiService _api = EstudianteApiService();
+  late final EstudianteRepositorio _repo =
+      widget.repositorio ?? EstudianteRepositorio();
+
+  /// Solo se cierra el repositorio si lo creo esta pantalla.
+  bool get _repoEsPropio => widget.repositorio == null;
 
   final TextEditingController _ctrlBusqueda = TextEditingController();
 
@@ -46,7 +57,7 @@ class _ListaEstudiantesScreenState extends State<ListaEstudiantesScreen> {
   void dispose() {
     _temporizadorBusqueda?.cancel();
     _ctrlBusqueda.dispose();
-    _api.cerrar();
+    if (_repoEsPropio) _repo.cerrar();
     super.dispose();
   }
 
@@ -59,8 +70,8 @@ class _ListaEstudiantesScreenState extends State<ListaEstudiantesScreen> {
     try {
       // Las dos consultas se lanzan en paralelo.
       final List<Object> resultados = await Future.wait(<Future<Object>>[
-        _db.obtenerTodos(filtro: _filtro),
-        _db.obtenerResumen(),
+        _repo.listar(filtro: _filtro),
+        _repo.resumen(),
       ]);
 
       if (!mounted) return;
@@ -72,7 +83,7 @@ class _ListaEstudiantesScreenState extends State<ListaEstudiantesScreen> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _cargando = false);
-      Dialogos.snack(context, 'Error al leer la base de datos: $e',
+      Dialogos.snack(context, 'Error al leer la cache local: $e',
           esError: true);
     }
   }
@@ -109,10 +120,17 @@ class _ListaEstudiantesScreenState extends State<ListaEstudiantesScreen> {
     );
   }
 
-  /// UPDATE parcial desde el Switch de la tarjeta.
+  /// UPDATE desde el Switch de la tarjeta: PUT a la API y luego la cache.
   Future<void> _cambiarEstado(Estudiante e, bool activo) async {
-    await _db.cambiarEstado(e.id!, activo: activo);
-    await _cargarDatos();
+    try {
+      await _repo.cambiarEstado(e, activo: activo);
+      await _cargarDatos();
+    } on ApiException catch (ex) {
+      if (!mounted) return;
+      await _cargarDatos(); // devuelve el switch a su valor real
+      if (!mounted) return;
+      Dialogos.snack(context, ex.mensaje, esError: true);
+    }
   }
 
   // ===========================================================================
@@ -132,7 +150,14 @@ class _ListaEstudiantesScreenState extends State<ListaEstudiantesScreen> {
 
     if (!confirmado || !mounted) return;
 
-    await _db.eliminar(e.id!);
+    try {
+      await _repo.eliminar(e);
+    } on ApiException catch (ex) {
+      if (!mounted) return;
+      await Dialogos.informar(context,
+          titulo: 'No se pudo eliminar', mensaje: ex.mensaje, esError: true);
+      return;
+    }
     await _cargarDatos();
     if (!mounted) return;
 
@@ -146,9 +171,15 @@ class _ListaEstudiantesScreenState extends State<ListaEstudiantesScreen> {
         duration: const Duration(seconds: 5),
         action: SnackBarAction(
           label: 'Deshacer',
+          // Se vuelve a crear en la API: el servidor le asigna un id nuevo.
           onPressed: () async {
-            await _db.insertar(e.copyWith(id: null));
-            await _cargarDatos();
+            try {
+              await _repo.crear(e.copyWith(id: null, apiId: ''));
+              await _cargarDatos();
+            } on ApiException catch (ex) {
+              if (!mounted) return;
+              Dialogos.snack(context, ex.mensaje, esError: true);
+            }
           },
         ),
       ),
@@ -172,28 +203,36 @@ class _ListaEstudiantesScreenState extends State<ListaEstudiantesScreen> {
 
     if (!confirmado || !mounted) return;
 
-    final int borrados = await _db.eliminarTodos();
-    await _cargarDatos();
-    if (!mounted) return;
-    Dialogos.snack(context, '$borrados registros eliminados');
+    final NavigatorState nav = Navigator.of(context, rootNavigator: true);
+    Dialogos.mostrarCargando(context, 'Eliminando en la API...');
+    try {
+      final int borrados = await _repo.eliminarTodos();
+      nav.pop();
+      await _cargarDatos();
+      if (!mounted) return;
+      Dialogos.snack(context, '$borrados registros eliminados');
+    } on ApiException catch (ex) {
+      nav.pop();
+      if (!mounted) return;
+      await Dialogos.informar(context,
+          titulo: 'No se pudo borrar todo', mensaje: ex.mensaje, esError: true);
+    }
   }
 
   // ===========================================================================
   //  CONSUMO DE API: descargar e insertar en SQLite
   // ===========================================================================
 
+  /// Genera estudiantes de ejemplo y los SUBE a la API con POST.
   Future<void> _importarDesdeApi() async {
     // Se captura el navegador ANTES del await para cerrar el dialogo
     // sin usar un BuildContext que podria haber quedado invalido.
     final NavigatorState navegador = Navigator.of(context, rootNavigator: true);
 
-    Dialogos.mostrarCargando(context, 'Consultando randomuser.me...');
+    Dialogos.mostrarCargando(context, 'Creando estudiantes en la API...');
 
     try {
-      final List<Estudiante> descargados =
-          await _api.obtenerEstudiantes(cantidad: 10);
-
-      final int insertados = await _db.insertarVarios(descargados);
+      final int creados = await _repo.importarDeEjemplo(cantidad: 8);
 
       navegador.pop(); // cierra el dialogo de carga
       await _cargarDatos();
@@ -201,17 +240,16 @@ class _ListaEstudiantesScreenState extends State<ListaEstudiantesScreen> {
 
       Dialogos.snack(
         context,
-        insertados == descargados.length
-            ? '$insertados estudiantes importados desde la API'
-            : '$insertados importados (${descargados.length - insertados} '
-                'con codigo repetido fueron omitidos)',
+        creados == 0
+            ? 'No se creo ninguno: los codigos generados ya existian'
+            : '$creados estudiantes creados en la API',
       );
     } on ApiException catch (e) {
       navegador.pop();
       if (!mounted) return;
       await Dialogos.informar(
         context,
-        titulo: 'Error al consumir la API',
+        titulo: 'Error al escribir en la API',
         mensaje: e.mensaje,
         esError: true,
       );
@@ -227,12 +265,33 @@ class _ListaEstudiantesScreenState extends State<ListaEstudiantesScreen> {
     }
   }
 
+  /// READ contra la API: vuelve a pedir todos los registros conocidos
+  /// y reemplaza la cache local con lo que responda el servidor.
+  Future<void> _sincronizar({bool silencioso = false}) async {
+    try {
+      final ResultadoSync r = await _repo.sincronizar();
+      await _cargarDatos();
+      if (!mounted || silencioso) return;
+
+      Dialogos.snack(
+        context,
+        r.desaparecidos == 0
+            ? '${r.descargados} estudiantes sincronizados desde la API'
+            : '${r.descargados} sincronizados · ${r.desaparecidos} '
+                'ya no existian en el servidor',
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      Dialogos.snack(context, e.mensaje, esError: true);
+    }
+  }
+
   // ===========================================================================
   //  Resumen por carrera (GROUP BY)
   // ===========================================================================
 
   Future<void> _mostrarResumenPorCarrera() async {
-    final Map<String, int> conteo = await _db.contarPorCarrera();
+    final Map<String, int> conteo = await _repo.conteoPorCarrera();
     if (!mounted) return;
 
     await showModalBottomSheet<void>(
@@ -345,14 +404,21 @@ class _ListaEstudiantesScreenState extends State<ListaEstudiantesScreen> {
         title: const Text(AppConstantes.nombreApp),
         actions: <Widget>[
           IconButton(
-            tooltip: 'Importar desde la API',
-            icon: const Icon(Icons.cloud_download_outlined),
+            tooltip: 'Sincronizar con la API',
+            icon: const Icon(Icons.sync),
+            onPressed: _sincronizar,
+          ),
+          IconButton(
+            tooltip: 'Crear estudiantes de ejemplo en la API',
+            icon: const Icon(Icons.cloud_upload_outlined),
             onPressed: _importarDesdeApi,
           ),
           PopupMenuButton<String>(
             tooltip: 'Mas opciones',
             onSelected: (String opcion) {
               switch (opcion) {
+                case 'sincronizar':
+                  _sincronizar();
                 case 'resumen':
                   _mostrarResumenPorCarrera();
                 case 'borrar':
@@ -362,6 +428,14 @@ class _ListaEstudiantesScreenState extends State<ListaEstudiantesScreen> {
               }
             },
             itemBuilder: (_) => const <PopupMenuEntry<String>>[
+              PopupMenuItem<String>(
+                value: 'sincronizar',
+                child: ListTile(
+                  leading: Icon(Icons.sync),
+                  title: Text('Sincronizar con la API'),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
               PopupMenuItem<String>(
                 value: 'resumen',
                 child: ListTile(
@@ -397,7 +471,8 @@ class _ListaEstudiantesScreenState extends State<ListaEstudiantesScreen> {
           _barraSuperior(),
           Expanded(
             child: RefreshIndicator(
-              onRefresh: _cargarDatos,
+              // Deslizar hacia abajo vuelve a leer desde la API.
+              onRefresh: _sincronizar,
               child: _construirCuerpo(),
             ),
           ),
@@ -556,8 +631,8 @@ class _ListaEstudiantesScreenState extends State<ListaEstudiantesScreen> {
               Text(
                 buscando
                     ? 'Prueba con otro nombre, codigo o correo.'
-                    : 'Registra uno con el boton Nuevo, o importa '
-                        'una lista de prueba desde la API.',
+                    : 'Registra uno con el boton Nuevo, o crea una lista '
+                        'de ejemplo directamente en la API.',
                 textAlign: TextAlign.center,
                 style: tema.textTheme.bodyMedium
                     ?.copyWith(color: tema.colorScheme.onSurfaceVariant),
@@ -566,8 +641,8 @@ class _ListaEstudiantesScreenState extends State<ListaEstudiantesScreen> {
               if (!buscando)
                 OutlinedButton.icon(
                   onPressed: _importarDesdeApi,
-                  icon: const Icon(Icons.cloud_download_outlined),
-                  label: const Text('Importar desde la API'),
+                  icon: const Icon(Icons.cloud_upload_outlined),
+                  label: const Text('Crear ejemplos en la API'),
                 ),
               const SizedBox(height: 28),
               // S15: el pie de pagina cambia segun la plataforma.

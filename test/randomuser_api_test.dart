@@ -1,12 +1,13 @@
 import 'dart:convert';
 
 import 'package:crud_estudiantes/models/estudiante.dart';
-import 'package:crud_estudiantes/services/estudiante_api_service.dart';
+import 'package:crud_estudiantes/services/api_exception.dart';
+import 'package:crud_estudiantes/services/randomuser_api.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
-/// Pruebas del consumo de la API.
+/// Pruebas del generador de estudiantes de ejemplo (randomuser.me).
 ///
 /// No se llama al servidor real: se inyecta un [MockClient] que devuelve
 /// una respuesta fija. Asi las pruebas son rapidas y funcionan sin internet.
@@ -35,11 +36,11 @@ void main() {
     });
   }
 
-  EstudianteApiService servicioQueResponde(
+  RandomUserApi servicioQueResponde(
     String cuerpo, {
     int codigo = 200,
   }) {
-    return EstudianteApiService(
+    return RandomUserApi(
       cliente: MockClient((http.Request _) async {
         // utf8 explicito: el cuerpo trae tildes y dieresis.
         return http.Response.bytes(utf8.encode(cuerpo), codigo);

@@ -7,15 +7,18 @@ import 'package:http/http.dart' as http;
 
 import '../models/estudiante.dart';
 import '../utils/constantes.dart';
+import 'api_exception.dart';
 
-/// Servicio que CONSUME UNA API REST y devuelve objetos [Estudiante].
+/// Genera estudiantes de ejemplo consumiendo una segunda API publica.
 ///
 /// API usada: https://randomuser.me/api/  (publica, sin API key)
-/// La API entrega nombres y fotos reales; a partir de ellos generamos
-/// el correo institucional y el codigo de estudiante, para que los datos
-/// importados cumplan las mismas validaciones que el formulario manual.
-class EstudianteApiService {
-  EstudianteApiService({http.Client? cliente})
+///
+/// Solo sirve para poblar la demo rapido: entrega nombres y fotos reales y,
+/// a partir de ellos, se arma el correo institucional y el codigo, de modo
+/// que los datos importados pasen las mismas validaciones que el formulario.
+/// Quien los guarda de verdad es [EstudiantesApi], a traves del repositorio.
+class RandomUserApi {
+  RandomUserApi({http.Client? cliente})
       : _cliente = cliente ?? http.Client();
 
   // Se inyecta el cliente para poder hacer pruebas con un cliente falso.
@@ -166,13 +169,4 @@ class EstudianteApiService {
 
   /// Libera el cliente HTTP.
   void cerrar() => _cliente.close();
-}
-
-/// Error de la capa de red, con mensaje apto para el usuario.
-class ApiException implements Exception {
-  final String mensaje;
-  const ApiException(this.mensaje);
-
-  @override
-  String toString() => mensaje;
 }

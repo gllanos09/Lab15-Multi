@@ -4,6 +4,10 @@
 /// estudiante se usa [copyWith], que devuelve una copia nueva.
 class Estudiante {
   final int? id; // null cuando el estudiante aun no se ha guardado en SQLite.
+
+  /// Id que le asigno la API REST. Es la identidad real del registro:
+  /// SQLite solo guarda una copia local para poder listar sin red.
+  final String? apiId;
   final String nombre;
   final String apellido;
   final String correo;
@@ -15,6 +19,7 @@ class Estudiante {
 
   const Estudiante({
     this.id,
+    this.apiId,
     required this.nombre,
     required this.apellido,
     required this.correo,
@@ -40,6 +45,9 @@ class Estudiante {
 
   bool get tieneFoto => fotoUrl != null && fotoUrl!.trim().isNotEmpty;
 
+  /// true cuando el registro ya existe en la API REST.
+  bool get sincronizado => apiId != null && apiId!.isNotEmpty;
+
   // ---------------------------------------------------------------------------
   // Conversion SQLite  <->  objeto Dart
   // ---------------------------------------------------------------------------
@@ -47,6 +55,7 @@ class Estudiante {
   /// Nombres de las columnas, usados por el DatabaseHelper.
   static const String tabla = 'estudiantes';
   static const String colId = 'id';
+  static const String colApiId = 'api_id';
   static const String colNombre = 'nombre';
   static const String colApellido = 'apellido';
   static const String colCorreo = 'correo';
@@ -64,6 +73,7 @@ class Estudiante {
   Map<String, Object?> toMap() {
     return <String, Object?>{
       colId: id, // si es null, SQLite genera el id (AUTOINCREMENT)
+      colApiId: apiId,
       colNombre: nombre,
       colApellido: apellido,
       colCorreo: correo,
@@ -79,6 +89,7 @@ class Estudiante {
   factory Estudiante.fromMap(Map<String, Object?> map) {
     return Estudiante(
       id: map[colId] as int?,
+      apiId: map[colApiId] as String?,
       nombre: (map[colNombre] as String?) ?? '',
       apellido: (map[colApellido] as String?) ?? '',
       correo: (map[colCorreo] as String?) ?? '',
@@ -95,6 +106,7 @@ class Estudiante {
   /// Devuelve una copia cambiando solo los campos indicados.
   Estudiante copyWith({
     int? id,
+    String? apiId,
     String? nombre,
     String? apellido,
     String? correo,
@@ -106,6 +118,7 @@ class Estudiante {
   }) {
     return Estudiante(
       id: id ?? this.id,
+      apiId: apiId ?? this.apiId,
       nombre: nombre ?? this.nombre,
       apellido: apellido ?? this.apellido,
       correo: correo ?? this.correo,
@@ -119,5 +132,6 @@ class Estudiante {
 
   @override
   String toString() =>
-      'Estudiante(id: $id, codigo: $codigo, nombre: $nombreCompleto)';
+      'Estudiante(id: $id, apiId: $apiId, codigo: $codigo, '
+      'nombre: $nombreCompleto)';
 }

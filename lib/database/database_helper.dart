@@ -18,7 +18,7 @@ class DatabaseHelper {
   static final DatabaseHelper instancia = DatabaseHelper._privado();
 
   static const String _nombreArchivo = 'estudiantes.db';
-  static const int _version = 1;
+  static const int _version = 2;
 
   Database? _db;
 
@@ -55,6 +55,7 @@ class DatabaseHelper {
     await db.execute(
       'CREATE TABLE ${Estudiante.tabla} ('
       '  ${Estudiante.colId}            INTEGER PRIMARY KEY AUTOINCREMENT,'
+      '  ${Estudiante.colApiId}         TEXT,'
       '  ${Estudiante.colNombre}        TEXT    NOT NULL,'
       '  ${Estudiante.colApellido}      TEXT    NOT NULL,'
       '  ${Estudiante.colCorreo}        TEXT    NOT NULL,'
@@ -74,13 +75,17 @@ class DatabaseHelper {
   }
 
   /// Se ejecuta cuando se sube el numero de [_version].
-  /// Aqui irian los ALTER TABLE de futuras versiones.
+  ///
+  /// Version 2: la app paso de guardar los datos solo en SQLite a tenerlos
+  /// en una API REST. Se agrega `api_id` para recordar el id remoto de cada
+  /// estudiante, que es el que identifica el registro en el servidor.
   Future<void> _onUpgrade(Database db, int anterior, int nuevo) async {
-    // Ejemplo para una futura version 2:
-    // if (anterior < 2) {
-    //   await db.execute(
-    //     'ALTER TABLE ${Estudiante.tabla} ADD COLUMN telefono TEXT');
-    // }
+    if (anterior < 2) {
+      await db.execute(
+        'ALTER TABLE ${Estudiante.tabla} '
+        'ADD COLUMN ${Estudiante.colApiId} TEXT',
+      );
+    }
   }
 
   // ===========================================================================
@@ -177,6 +182,48 @@ class DatabaseHelper {
       limit: 1,
     );
     return filas.isNotEmpty;
+  }
+
+  /// Devuelve los ids remotos guardados, para pedirselos a la API.
+  Future<List<String>> obtenerApiIds() async {
+    final Database db = await database;
+    final List<Map<String, Object?>> filas = await db.query(
+      Estudiante.tabla,
+      columns: <String>[Estudiante.colApiId],
+      where: '${Estudiante.colApiId} IS NOT NULL',
+      orderBy: '${Estudiante.colId} ASC',
+    );
+    return filas
+        .map((Map<String, Object?> f) => f[Estudiante.colApiId] as String)
+        .toList();
+  }
+
+  /// Reemplaza por completo la cache local con lo que respondio la API.
+  ///
+  /// Va dentro de una transaccion: si algo falla a mitad, la tabla queda
+  /// como estaba y nunca se ve una lista a medio escribir.
+  Future<void> reemplazarCache(List<Estudiante> estudiantes) async {
+    final Database db = await database;
+    await db.transaction((Transaction txn) async {
+      await txn.delete(Estudiante.tabla);
+      for (final Estudiante e in estudiantes) {
+        await txn.insert(
+          Estudiante.tabla,
+          e.toMap()..remove(Estudiante.colId),
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+    });
+  }
+
+  /// Elimina la copia local de un registro usando su id remoto.
+  Future<int> eliminarPorApiId(String apiId) async {
+    final Database db = await database;
+    return db.delete(
+      Estudiante.tabla,
+      where: '${Estudiante.colApiId} = ?',
+      whereArgs: <Object?>[apiId],
+    );
   }
 
   /// Cuenta cuantos estudiantes hay por carrera (GROUP BY).

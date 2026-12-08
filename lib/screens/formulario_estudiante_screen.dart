@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../data/estudiante_repositorio.dart';
 import '../database/database_helper.dart';
 import '../models/estudiante.dart';
+import '../services/api_exception.dart';
 import '../utils/constantes.dart';
 import '../utils/validadores.dart';
 import '../widgets/dialogos.dart';
@@ -32,6 +34,7 @@ class _FormularioEstudianteScreenState
   final GlobalKey<FormState> _claveFormulario = GlobalKey<FormState>();
 
   final DatabaseHelper _db = DatabaseHelper.instancia;
+  final EstudianteRepositorio _repo = EstudianteRepositorio();
 
   // Un controlador por campo de texto.
   late final TextEditingController _ctrlNombre;
@@ -64,6 +67,7 @@ class _FormularioEstudianteScreenState
     _ctrlApellido.dispose();
     _ctrlCorreo.dispose();
     _ctrlCodigo.dispose();
+    _repo.cerrar();
     super.dispose();
   }
 
@@ -107,6 +111,7 @@ class _FormularioEstudianteScreenState
       // 3) Armamos el objeto a persistir.
       final Estudiante aGuardar = Estudiante(
         id: widget.estudiante?.id,
+        apiId: widget.estudiante?.apiId,
         nombre: _ctrlNombre.text.trim(),
         apellido: _ctrlApellido.text.trim(),
         correo: _ctrlCorreo.text.trim().toLowerCase(),
@@ -117,15 +122,25 @@ class _FormularioEstudianteScreenState
         fechaRegistro: widget.estudiante?.fechaRegistro ?? DateTime.now(),
       );
 
-      // 4) INSERT o UPDATE segun el modo.
+      // 4) La escritura va a la API REST; el repositorio actualiza
+      //    despues la copia local solo si el servidor respondio bien.
       if (widget.esEdicion) {
-        await _db.actualizar(aGuardar);
+        await _repo.actualizar(aGuardar);
       } else {
-        await _db.insertar(aGuardar);
+        await _repo.crear(aGuardar);
       }
 
       if (!mounted) return;
       navegador.pop(true); // avisa a la lista que hubo cambios
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _guardando = false);
+      await Dialogos.informar(
+        context,
+        titulo: 'No se pudo guardar en la API',
+        mensaje: e.mensaje,
+        esError: true,
+      );
     } on CodigoDuplicadoException catch (e) {
       if (!mounted) return;
       setState(() => _guardando = false);

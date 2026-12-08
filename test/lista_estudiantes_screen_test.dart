@@ -1,9 +1,15 @@
+import 'dart:convert';
+
+import 'package:crud_estudiantes/data/estudiante_repositorio.dart';
 import 'package:crud_estudiantes/database/database_helper.dart';
 import 'package:crud_estudiantes/models/estudiante.dart';
 import 'package:crud_estudiantes/screens/lista_estudiantes_screen.dart';
 import 'package:crud_estudiantes/widgets/estudiante_card.dart';
 import 'package:flutter/material.dart';
+import 'package:crud_estudiantes/services/estudiantes_api.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 /// Pruebas de la pantalla principal: verifican que la UI y SQLite
@@ -31,6 +37,8 @@ void main() {
 
   Estudiante estudiante(String codigo, String nombre, String apellido) {
     return Estudiante(
+      // Ya existen en la API: sin apiId no se podrian editar ni sincronizar.
+      apiId: 'remoto-$codigo',
       nombre: nombre,
       apellido: apellido,
       correo: '$nombre.$apellido@tecsup.edu.pe'.toLowerCase(),
@@ -51,10 +59,28 @@ void main() {
     return tester.widget<Text>(numero).data!;
   }
 
+  /// Repositorio con una API simulada: las escrituras "funcionan" sin red.
+  EstudianteRepositorio repoFalso() {
+    return EstudianteRepositorio(
+      db: db,
+      api: EstudiantesApi(
+        cliente: MockClient((http.Request r) async {
+          return http.Response.bytes(
+            utf8.encode(jsonEncode(<String, dynamic>{'id': 'remoto-1'})),
+            200,
+            headers: <String, String>{
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }),
+      ),
+    );
+  }
+
   /// Monta la pantalla y espera a que termine la carga inicial.
   Future<void> abrirPantalla(WidgetTester tester) async {
     await tester.pumpWidget(
-      const MaterialApp(home: ListaEstudiantesScreen()),
+      MaterialApp(home: ListaEstudiantesScreen(repositorio: repoFalso())),
     );
     await tester.pumpAndSettle();
   }
